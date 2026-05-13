@@ -17,6 +17,12 @@ from prysm_cli_mod import prysmCLI
 CONFIG_PATH = r"C:\JavaWall\MediaStationTunerConfig.xml"
 DCC_PATH = r"C:\Apps\digiCamControl\CameraControlCmd.exe"
 
+BOARD_MARKER_H_PX  = 60
+COLUMN_MARKER_H_PX = 60
+
+NIKON_FOCAL_MM    = 35.0
+NIKON_SENSOR_W_MM = 23.5   
+
 class Config:
     @staticmethod
     def get_entry(section_name, entry_name, default_value=None):
@@ -147,6 +153,46 @@ class HardwareManager:
         else: print("Camera parameters not applied")
 
 # ==============================
+# Distance Estimation
+# ==============================
+
+def compute_marker_length_m(marker_h_px, pix_h_mm=0.7, pix_w_mm=1.2):
+    """
+    Calculate physical ArUco marker side length in metres from wall pixel pitch.
+    marker_h_px : marker height in wall display pixels
+    pix_h_mm    : vertical pixel pitch of the panel in mm  (default 0.7)
+    pix_w_mm    : horizontal pixel pitch of the panel in mm (default 1.2)
+    """
+    phys_h_mm = marker_h_px * pix_h_mm
+    marker_w_px = marker_h_px * pix_h_mm / pix_w_mm   # keeps marker square
+    phys_w_mm = marker_w_px * pix_w_mm
+    return round((phys_h_mm + phys_w_mm) / 2 / 1000, 6)
+
+
+def compute_camera_matrix(frame_w, frame_h, focal_mm, sensor_w_mm):
+    """
+    Build 3x3 intrinsic matrix from Nikon lens and sensor specs.
+    focal_mm    : lens focal length in mm   (e.g. 35, 50)
+    sensor_w_mm : sensor width in mm        (APS-C = 23.5, full-frame = 35.9)
+    """
+    fx = (frame_w / sensor_w_mm) * focal_mm
+    return np.array([
+        [fx,  0.0, frame_w / 2.0],
+        [0.0,  fx, frame_h / 2.0],
+        [0.0, 0.0,           1.0]
+    ], dtype=np.float32)
+
+
+def estimate_distance(corners, camera_matrix, dist_coeffs, marker_length_m):
+    if not corners:
+        return [], None, None
+    rvecs, tvecs, _ = cv2.aruco.estimatePoseSingleMarkers(
+        corners, marker_length_m, camera_matrix, dist_coeffs
+    )
+    distances = [float(np.linalg.norm(t)) for t in tvecs]
+    return distances, rvecs, tvecs
+
+# ==============================
 # Single-row: AlignmentTool  (set_camera_6x4.py — unchanged)
 # ==============================
 
@@ -260,7 +306,8 @@ def run_single_row(cap, threshold, rotated=False):
 # WallRows > 1  (set_camera.py loop — unchanged)
 # ==============================
 
-def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=None, rotated=False):
+def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=None,
+                  rotated=False, camera_matrix=None, dist_coeffs=None, marker_length_m=None):
     cols = 4 #4 pcbs
     overlap_ratio_thresh, scale_ = 0.75, 0.9
     aspect_ratio = (2160 / (384 * rows)) * (0.72 / 1.2)
@@ -382,6 +429,14 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
                 cv2.putText(frame, f"Laplacian: {avg_score:.2f}", (30, 95),
                             cv2.FONT_HERSHEY_SIMPLEX, 1, (0,0,0), 2)
 
+        distances, _, _ = estimate_distance(
+            list(corners_all) if corners_all is not None else [],
+            camera_matrix, dist_coeffs, marker_length_m
+        )
+        if distances:
+            cv2.putText(frame, f"Dist: {distances[0]*100:.1f} cm",
+                        (20, 150), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 220, 255), 2)
+
         if not rotated:
             frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
         cv2.imshow(window_name, frame)
@@ -422,6 +477,12 @@ def main():
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
 
+    # Compute calibration values based on selected mode
+    marker_h_px = BOARD_MARKER_H_PX if selector.mode == "board" else COLUMN_MARKER_H_PX
+    marker_length_m = compute_marker_length_m(marker_h_px)
+    cam_matrix     = compute_camera_matrix(1280, 720, NIKON_FOCAL_MM, NIKON_SENSOR_W_MM)
+    d_coeffs       = np.zeros((4, 1), dtype=np.float32)
+
     try:
         if selector.mode == "board":
             run_single_row(cap, selected_threshold, rotated=selector.rotate)
@@ -429,7 +490,9 @@ def main():
             ids_str = get_valid_ids((selector.start_col),(selector.rows))
             valid_ids = list(ids_str) if len(list(ids_str)) != 0 else None
             run_multi_row(cap, selected_threshold, selector.selected_process,
-                          rows=selector.rows, valid_ids=valid_ids, rotated=selector.rotate)
+                          rows=selector.rows, valid_ids=valid_ids, rotated=selector.rotate,
+                          camera_matrix=cam_matrix, dist_coeffs=d_coeffs,
+                          marker_length_m=marker_length_m)
     finally:
         cap.release()
         cv2.destroyAllWindows()
