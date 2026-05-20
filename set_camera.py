@@ -84,16 +84,18 @@ class ProcessSelector:
         self.start_col_var = tk.StringVar(value="1")
         tk.Entry(sc_frame, textvariable=self.start_col_var, width=5).pack(side="left")
 
-        default_rotate = Config.get_entry("Communications", "Rotate", "false").lower() == "true"
-        self.rotate_var = tk.BooleanVar(value=default_rotate)
-        tk.Checkbutton(self.root, text="Rotate", variable=self.rotate_var).pack(anchor="w", padx=40, pady=(8, 0))
+        rotate_frame = tk.Frame(self.root)
+        rotate_frame.pack(pady=(8, 0))
+        tk.Label(rotate_frame, text="Rotate:").pack(side="left", padx=(40, 5))
+        self.rotate_var = tk.StringVar(value="None")
+        tk.OptionMenu(rotate_frame, self.rotate_var, "Clockwise", "None", "Anticlockwise").pack(side="left")
 
         tk.Button(self.root, text="Confirm", command=self.on_confirm).pack(pady=10)
         self.root.mainloop()
 
     def on_confirm(self):
         self.selected_process = self.var.get()
-        self.rotate = self.rotate_var.get()
+        self.rotate = self.rotate_var.get()   # "Clockwise" | "None" | "Anticlockwise"
         self.mode = self.mode_var.get()
         try:
             self.rows = int(self.rows_var.get())
@@ -186,12 +188,16 @@ def estimate_distance(corners, camera_matrix, dist_coeffs, marker_length_m):
 # ==============================
 
 class AlignmentTool:
-    def __init__(self, threshold, rotated=False):
+    def __init__(self, threshold, rotate_dir="None",
+                 camera_matrix=None, dist_coeffs=None, marker_length_m=0.042):
         self.threshold = threshold
-        self.rotated = rotated
+        self.rotate_dir = rotate_dir   # "Clockwise" | "None" | "Anticlockwise"
         self.scale =   0.63
         self.disp_w, self.disp_h = 384, 540
         self.pix_w_mm, self.pix_h_mm = 1.2, 0.7
+        self.camera_matrix = camera_matrix
+        self.dist_coeffs   = dist_coeffs
+        self.marker_length_m = marker_length_m
 
         self.aruco_dict = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         self.detector = cv2.aruco.ArucoDetector(self.aruco_dict)
@@ -202,8 +208,10 @@ class AlignmentTool:
         return (cx, cy)
 
     def process_frame(self, frame):
-        if self.rotated:
+        if self.rotate_dir == "Clockwise":
             frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        elif self.rotate_dir == "Anticlockwise":
+            frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
 
         h, w = frame.shape[:2]
         overlay = frame.copy()
@@ -215,18 +223,31 @@ class AlignmentTool:
                       (0, 255, 255), 2)
 
         corners, ids, _ = self.detector.detectMarkers(gray)
-        m_size, pad = 60, 15 # 90, 15
+        m_size, pad = 60, 15
         m_w_pix = int(m_size * (0.7 / 1.2))
 
-        targets = [
-            (pad,                         pad,                         m_w_pix, m_size),
-            (self.disp_w - m_w_pix - pad, pad,                         m_w_pix, m_size),
-            (pad,                         self.disp_h - m_size - pad,  m_w_pix, m_size),
-            (self.disp_w - m_w_pix - pad, self.disp_h - m_size - pad, m_w_pix, m_size),
+        # Compute dynamic half_px from estimated distance
+        half_px = 19  # fallback when no markers detected
+        if self.camera_matrix is not None and corners:
+            distances, _, _ = estimate_distance(
+                list(corners), self.camera_matrix, self.dist_coeffs, self.marker_length_m
+            )
+            if distances:
+                avg_dist = float(np.mean(distances))
+                fx = self.camera_matrix[0, 0]
+                half_px = max(5, int((self.marker_length_m * fx) / (2 * avg_dist)))
+
+        target_centers = [
+            (pad + m_w_pix // 2,                   pad + m_size // 2),
+            (self.disp_w - m_w_pix // 2 - pad,     pad + m_size // 2),
+            (pad + m_w_pix // 2,                   self.disp_h - m_size // 2 - pad),
+            (self.disp_w - m_w_pix // 2 - pad,     self.disp_h - m_size // 2 - pad),
         ]
 
-        for i, (tx, ty, tw, th) in enumerate(targets):
-            p1, p2 = self.map_pt(tx, ty, w, h), self.map_pt(tx + tw, ty + th, w, h)
+        for i, (tcx, tcy) in enumerate(target_centers):
+            pc = self.map_pt(tcx, tcy, w, h)
+            p1 = (pc[0] - half_px, pc[1] - half_px)
+            p2 = (pc[0] + half_px, pc[1] + half_px)
             max_overlap = 0.0
 
             t_mask = np.zeros((h, w), np.uint8)
@@ -270,8 +291,12 @@ class AlignmentTool:
 # WallRows == 1  (set_camera_6x4.py loop — unchanged)
 # ==============================
 
-def run_single_row(cap, threshold, rotated=False):
-    tool = AlignmentTool(threshold, rotated=rotated)
+def run_single_row(cap, threshold, rotate_dir="None",
+                   camera_matrix=None, dist_coeffs=None, marker_length_m=0.042):
+    tool = AlignmentTool(threshold, rotate_dir=rotate_dir,
+                         camera_matrix=camera_matrix, dist_coeffs=dist_coeffs,
+                         marker_length_m=marker_length_m)
+    _cycle = ["None", "Clockwise", "Anticlockwise"]
 
     while True:
         ret, frame = cap.read()
@@ -289,14 +314,14 @@ def run_single_row(cap, threshold, rotated=False):
         elif key == ord('-'):
             tool.scale = max(0.1, tool.scale - 0.05)
         elif key == ord('r'):
-            tool.rotated = not tool.rotated
+            tool.rotate_dir = _cycle[(_cycle.index(tool.rotate_dir) + 1) % 3]
 
 # ==============================
 # WallRows > 1  (set_camera.py loop — unchanged)
 # ==============================
 
 def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=None,
-                  rotated=False, camera_matrix=None, dist_coeffs=None, marker_length_m=None):
+                  rotate_dir="None", camera_matrix=None, dist_coeffs=None, marker_length_m=None):
     cols = 4 #4 pcbs
     overlap_ratio_thresh, scale_ = 0.75, 0.9
     aspect_ratio = (2160 / (384 * rows)) * (0.72 / 1.2)
@@ -314,8 +339,10 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
         if not ret or cv2.getWindowProperty(window_name, cv2.WND_PROP_VISIBLE) < 1:
             break
 
-        if not rotated:
+        if rotate_dir == "Clockwise":
             frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
+        elif rotate_dir == "Anticlockwise":
+            frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
 
         overlay = frame.copy()
         h, w = frame.shape[:2]
@@ -439,13 +466,16 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
             cv2.putText(frame, f"{dist*100:.1f} cm",
                         (cx - 40, cy - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 220, 255), 2)
 
-        if not rotated:
+        if rotate_dir == "Clockwise":
             frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
+        elif rotate_dir == "Anticlockwise":
+            frame = cv2.rotate(frame, cv2.ROTATE_90_COUNTERCLOCKWISE)
         cv2.imshow(window_name, frame)
         key = cv2.waitKey(1) & 0xFF
+        _cycle = ["None", "Clockwise", "Anticlockwise"]
         if key in (ord('+'), ord('=')): scale_ += 0.05
         elif key == ord('-') and scale_ > 0.1: scale_ -= 0.05
-        elif key == ord('r'): rotated = not rotated
+        elif key == ord('r'): rotate_dir = _cycle[(_cycle.index(rotate_dir) + 1) % 3]
         elif key == ord('q'): break
 def get_valid_ids(start_col, num_col):
     base = [0,3,4*(num_col-1),3+4*(num_col-1)]
@@ -487,12 +517,14 @@ def main():
 
     try:
         if selector.mode == "board":
-            run_single_row(cap, selected_threshold, rotated=selector.rotate)
+            run_single_row(cap, selected_threshold, rotate_dir=selector.rotate,
+                           camera_matrix=cam_matrix, dist_coeffs=d_coeffs,
+                           marker_length_m=marker_length_m)
         else:
             ids_str = get_valid_ids((selector.start_col),(selector.rows))
             valid_ids = list(ids_str) if len(list(ids_str)) != 0 else None
             run_multi_row(cap, selected_threshold, selector.selected_process,
-                          rows=selector.rows, valid_ids=valid_ids, rotated=selector.rotate,
+                          rows=selector.rows, valid_ids=valid_ids, rotate_dir=selector.rotate,
                           camera_matrix=cam_matrix, dist_coeffs=d_coeffs,
                           marker_length_m=marker_length_m)
     finally:
