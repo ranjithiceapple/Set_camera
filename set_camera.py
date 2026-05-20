@@ -157,12 +157,6 @@ class HardwareManager:
 # ==============================
 
 def compute_marker_length_m(marker_h_px, pix_h_mm=0.7, pix_w_mm=1.2):
-    """
-    Calculate physical ArUco marker side length in metres from wall pixel pitch.
-    marker_h_px : marker height in wall display pixels
-    pix_h_mm    : vertical pixel pitch of the panel in mm  (default 0.7)
-    pix_w_mm    : horizontal pixel pitch of the panel in mm (default 1.2)
-    """
     phys_h_mm = marker_h_px * pix_h_mm
     marker_w_px = marker_h_px * pix_h_mm / pix_w_mm   # keeps marker square
     phys_w_mm = marker_w_px * pix_w_mm
@@ -170,11 +164,6 @@ def compute_marker_length_m(marker_h_px, pix_h_mm=0.7, pix_w_mm=1.2):
 
 
 def compute_camera_matrix(frame_w, frame_h, focal_mm, sensor_w_mm):
-    """
-    Build 3x3 intrinsic matrix from Nikon lens and sensor specs.
-    focal_mm    : lens focal length in mm   (e.g. 35, 50)
-    sensor_w_mm : sensor width in mm        (APS-C = 23.5, full-frame = 35.9)
-    """
     fx = (frame_w / sensor_w_mm) * focal_mm
     return np.array([
         [fx,  0.0, frame_w / 2.0],
@@ -339,6 +328,17 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
             mask = np.isin(ids_all.flatten(), valid_ids)
             corners_for_overlap = [c for c, m in zip(corners_all, mask) if m]
             ids_for_overlap = ids_all[mask]
+
+        distances, _, _ = estimate_distance(
+            list(corners_all) if corners_all is not None else [],
+            camera_matrix, dist_coeffs, marker_length_m
+        )
+        fx = camera_matrix[0, 0]
+        if distances:
+            avg_dist = float(np.mean(distances))
+            half_px = max(5, int((marker_length_m * fx) / (2 * avg_dist)))
+        else:
+            half_px = 19
             
 
 
@@ -362,10 +362,9 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
         for r in range(rows):
             for c in range(cols):
                 cxg, cyg = int(x1 + (c + 0.5) * cell_w), int(y1 + (r + 0.5) * cell_h)
-                half = 19
                 grid_squares.append(np.array([
-                    [cxg-half, cyg-half], [cxg+half, cyg-half],
-                    [cxg+half, cyg+half], [cxg-half, cyg+half]
+                    [cxg-half_px, cyg-half_px], [cxg+half_px, cyg-half_px],
+                    [cxg+half_px, cyg+half_px], [cxg-half_px, cyg+half_px]
                 ]))
         cv2.putText(frame, f"Process: {len(grid_squares)})",
                     (30, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (200, 200, 200), 2)
@@ -433,9 +432,12 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
             list(corners_all) if corners_all is not None else [],
             camera_matrix, dist_coeffs, marker_length_m
         )
-        if distances:
-            cv2.putText(frame, f"Dist: {distances[0]*100:.1f} cm",
-                        (20, 150), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 220, 255), 2)
+        fx = camera_matrix[0, 0]
+        for idx, dist in enumerate(distances):
+            cx = int(np.mean(corners_all[idx][0][:, 0]))
+            cy = int(np.mean(corners_all[idx][0][:, 1]))
+            cv2.putText(frame, f"{dist*100:.1f} cm",
+                        (cx - 40, cy - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 220, 255), 2)
 
         if not rotated:
             frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
