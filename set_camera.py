@@ -5,6 +5,7 @@ import posixpath
 import os
 import subprocess
 import tkinter as tk
+from datetime import datetime
 from pygrabber.dshow_graph import FilterGraph
 
 import media_station_utils as msu
@@ -303,12 +304,19 @@ def run_single_row(cap, threshold, rotate_dir="None",
         if not ret:
             break
 
+        # Save clean copy with only rotation applied (no drawings)
+        clean_frame = frame.copy()
+
         processed = tool.process_frame(frame)
         cv2.imshow("Nikon Alignment", processed)
 
         key = cv2.waitKey(1) & 0xFF
         if key == ord('q'):
             break
+        elif key == ord('c'):
+            filename = f"capture_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            cv2.imwrite(filename, clean_frame)
+            print(f"Captured: {filename}")
         elif key in (ord('+'), ord('=')):
             tool.scale += 0.05
         elif key == ord('-'):
@@ -344,6 +352,7 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
         elif rotate_dir == "Anticlockwise":
             frame = cv2.rotate(frame, cv2.ROTATE_90_CLOCKWISE)
 
+        clean_frame = frame.copy()   # clean copy before any drawings
         overlay = frame.copy()
         h, w = frame.shape[:2]
         gray_full = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -476,6 +485,11 @@ def run_multi_row(cap, selected_threshold, selected_process, rows=1, valid_ids=N
         if key in (ord('+'), ord('=')): scale_ += 0.05
         elif key == ord('-') and scale_ > 0.1: scale_ -= 0.05
         elif key == ord('r'): rotate_dir = _cycle[(_cycle.index(rotate_dir) + 1) % 3]
+        elif key == ord('c'):
+            save_frame = clean_frame.copy()
+            filename = f"capture_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            cv2.imwrite(filename, save_frame)
+            print(f"Captured: {filename}")
         elif key == ord('q'): break
 def get_valid_ids(start_col, num_col):
     base = [0,3,4*(num_col-1),3+4*(num_col-1)]
